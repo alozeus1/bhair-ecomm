@@ -1,0 +1,112 @@
+version: "3.9"
+
+name: webforx-three-tier
+
+networks:
+  app_net:
+    driver: bridge
+
+services:
+  reverse-proxy:
+    image: nginx:1.27-alpine
+    container_name: reverse-proxy
+    depends_on:
+      frontend:
+        condition: service_healthy
+      admin:
+        condition: service_healthy
+      backend:
+        condition: service_healthy
+    ports:
+      - "80:80"
+      # add "443:443" once you enable TLS
+    volumes:
+      - ./docker/nginx/default.conf:/etc/nginx/conf.d/default.conf:ro
+    networks: [app_net]
+    restart: unless-stopped
+
+  frontend:
+    build:
+      context: ../frontend-repo    # path to your FRONTEND repo on EC2
+      dockerfile: ../infra/docker/frontend/Dockerfile
+    container_name: frontend
+    environment:
+      - VITE_API_BASE=/api         # frontend calls /api (proxy handles it)
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://localhost:80/"]  # nginx inside
+      interval: 10s
+      timeout: 3s
+      retries: 10
+    expose:
+      - "3000"
+    networks:
+      app_net:
+        aliases: [frontend]
+    restart: unless-stopped
+
+  admin:
+    build:
+      context: ../admin-repo       # path to your ADMIN repo
+      dockerfile: ../infra/docker/admin/Dockerfile
+    container_name: admin
+    environment:
+      - VITE_API_BASE=/api
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://localhost:80/"]
+      interval: 10s
+      timeout: 3s
+      retries: 10
+    expose:
+      - "4000"
+    networks:
+      app_net:
+        aliases: [admin]
+    restart: unless-stopped
+
+  backend:
+    build:
+      context: ../backend-repo     # path to your BACKEND repo
+      dockerfile: ../infra/docker/backend/Dockerfile
+    container_name: backend
+    env_file:
+      - .env
+    environment:
+      - APP_ENV=prod
+      - DATABASE_URL=postgresql://app:app@db:5432/appdb
+      - CORS_ORIGINS=http://localhost  # adjust if backend enforces CORS
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://localhost:8080/healthz"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+    expose:
+      - "8080"
+    depends_on:
+      db:
+        condition: service_healthy
+    networks:
+      app_net:
+        aliases: [backend]
+    restart: unless-stopped
+
+  db:
+    image: postgres:16-alpine
+    container_name: db
+    environment:
+      - POSTGRES_DB=appdb
+      - POSTGRES_USER=app
+      - POSTGRES_PASSWORD=app
+    volumes:
+      - db_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U app -d appdb"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+    expose:
+      - "5432"
+    networks: [app_net]
+    restart: unless-stopped
+
+volumes:
+  db_data:
